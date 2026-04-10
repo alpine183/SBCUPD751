@@ -1,0 +1,831 @@
+diff -aruN asl-current-1.42p298/as.c asl-current-1.42p298k1/as.c
+--- asl-current-1.42p298/as.c	2025-12-08 01:51:19.000000000 +0900
++++ asl-current-1.42p298k1/as.c	2025-12-31 20:36:15.000000000 +0900
+@@ -155,6 +155,7 @@
+ #include "code77230.h"
+ #include "codev60.h"
+ #include "codeuc43.h"
++#include "codeuc4.h"
+ #include "code53c8xx.h"
+ #include "codefmc8.h"
+ #include "codefmc16.h"
+@@ -4518,6 +4519,7 @@
+     code77230_init();
+     codev60_init();
+     codeuc43_init();
++    codeuc4_init();
+     codescmp_init();
+     codeimp16_init();
+     code807x_init();
+diff -aruN asl-current-1.42p298/codeuc4.c asl-current-1.42p298k1/codeuc4.c
+--- asl-current-1.42p298/codeuc4.c	1970-01-01 09:00:00.000000000 +0900
++++ asl-current-1.42p298k1/codeuc4.c	2026-04-10 23:30:51.738651850 +0900
+@@ -0,0 +1,569 @@
++/* codeuc4.c */
++/*****************************************************************************/
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only                     */
++/*                                                                           */
++/* AS                                                                        */
++/*                                                                           */
++/* Code Generator NEC uCOM-4                                                 */
++/*                                                                           */
++/*****************************************************************************/
++
++#include "stdinc.h"
++#include <string.h>
++#include <ctype.h>
++
++#include "nls.h"
++#include "chunks.h"
++#include "bpemu.h"
++#include "strutil.h"
++
++#include "asmdef.h"
++#include "asmsub.h"
++#include "asmpars.h"
++#include "asmitree.h"
++#include "codevars.h"
++#include "headids.h"
++#include "intpseudo.h"
++#include "cpu2phys.h"
++#include "errmsg.h"
++
++#include "codeuc4.h"
++
++#define  USE_MATSUMOTO_MNEMONICS 1
++
++/*--------------------------------------------------------------------------*/
++/* Local Types */
++
++typedef enum
++{
++  e_ucom_4m,
++  e_ucom_4
++} family_t;
++
++typedef struct
++{
++  char name[8];
++  Word rom_end;
++  Byte ram_end, family;
++} cpu_props_t;
++
++static const cpu_props_t *p_curr_cpu_props;
++
++/*--------------------------------------------------------------------------*/
++/* Instruction Decoders */
++
++static void put_code(Word code)
++{
++  if (Hi(code))
++    BAsmCode[CodeLen++] = Hi(code);
++  BAsmCode[CodeLen++] = Lo(code);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     decode_fixed(Word code)
++ * \brief  handle instructions without arguments
++ * \param  code machine code
++ * ------------------------------------------------------------------------ */
++
++static void decode_fixed(Word code)
++{
++  if (ChkArgCnt(0, 0))
++    put_code(code);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     get_logical_prog_counter(LongWord *p_log_pc, LongInt pcrel_offset)
++ * \brief  retrieve value of current PC in CPU address space
++ * \param  p_log_pc returns logical address
++ * \param  pcrel_offset offset to current instruction's start address
++ * \return True if success
++ * ------------------------------------------------------------------------ */
++
++static Boolean get_logical_prog_counter(LongWord *p_log_pc, LongInt pcrel_offset)
++{
++  *p_log_pc = EProgCounter() + pcrel_offset;
++#if 0
++  return phys_2_cpu(SegCode, p_log_pc, eSymbolFlag_None, NULL);
++#else
++  return True;
++#endif
++}
++
++
++/*!------------------------------------------------------------------------
++ * \fn     decode_imm3(Word code)
++ * \brief  handle instructions with 3 bit immediate argument
++ * \param  code machine code
++ * ------------------------------------------------------------------------ */
++
++static void decode_imm3(Word code)
++{
++  if (ChkArgCnt(1, 1))
++  {
++    Boolean ok;
++    int	eeval;
++
++    eeval = EvalStrIntExpression(&ArgStr[1], UInt4, &ok);
++    code |= (eeval & 0x07);
++    if (ok) {
++      put_code(code);
++    } else
++    	WrError(ErrNum_NoPosArg);
++  } else
++    	WrError(ErrNum_WrongArgCnt);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     decode_imm3to6(Word code)
++ * \brief  handle instructions with 3 bit immediate argument with limit 6
++ * \param  code machine code
++ * ------------------------------------------------------------------------ */
++
++static void decode_imm3to6(Word code)
++{
++  if (ChkArgCnt(1, 1))
++  {
++    Boolean ok;
++    int	eeval;
++
++    eeval = EvalStrIntExpression(&ArgStr[1], UInt4, &ok);
++    code |= (eeval & 0x07);
++    if (ok && (eeval >= 0) && (eeval <= 6)) {
++      put_code(code);
++    } else if (!ok) {
++    	WrError(ErrNum_NoPosArg);
++    } else
++    	WrStrErrorPos(ErrNum_ArgOutOfRange,&ArgStr[1]);
++  } else
++    	WrError(ErrNum_WrongArgCnt);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     decode_imm3no0(Word code)
++ * \brief  handle instructions with 3 bit immediate argument exclude 0
++ * \param  code machine code
++ * ------------------------------------------------------------------------ */
++
++static void decode_imm3no0(Word code)
++{
++    Boolean ok;
++    int	eeval;
++
++  if (ChkArgCnt(1, 1))
++  {
++    eeval = EvalStrIntExpression(&ArgStr[1], UInt4, &ok);
++    code |= (eeval & 0x07);
++    if (ok && (eeval >= 1) && (eeval <= 7)) {
++      put_code(code);
++    } else if (!ok) {
++    	WrError(ErrNum_NoPosArg);
++    } else
++    	WrStrErrorPos(ErrNum_ArgOutOfRange,&ArgStr[1]);
++  } else
++    	WrError(ErrNum_WrongArgCnt);
++}
++
++
++/*!------------------------------------------------------------------------
++ * \fn     decode_imm8(Word code)
++ * \brief  handle instructions with 8 bit immediate argument
++ *  these instructions are conditional branches with Matsumoto mnemonics.
++ * \param  code machine code
++ * ------------------------------------------------------------------------ */
++
++static void decode_imm8(Word code)
++{
++  if (ChkArgCnt(1, 1))
++  {
++    Boolean ok;
++    unsigned int	dest;
++    unsigned int	curpch, curpc;
++    unsigned int	destl,desth;
++
++    dest = EvalStrIntExpression(&ArgStr[1], UInt32, &ok);
++    get_logical_prog_counter(&curpc,2); /* get PC at this point	   */
++    destl = dest & 0xff;
++    desth = dest & 0x0f00;
++    curpch = curpc & 0x0f00;
++    fprintf(stderr,"#from:%x-Tp:%x#",curpc,dest);
++
++    if ((curpch == desth)) {
++      fprintf(stderr,"HITS#");
++      put_code(code);
++      put_code(destl);
++    } else {
++    	WrStrErrorPos(ErrNum_JmpDistTooBig, &ArgStr[ArgCnt]);
++    };
++  } else
++    	WrError(ErrNum_WrongArgCnt);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     decode_immd8(Word code)
++ * \brief  handle instructions with 8 bit immediate argument with conditions
++ *  these instructions are conditional branches with NEC mnemonics.
++ * \param  code machine code
++ * ------------------------------------------------------------------------ */
++
++static void decode_immd8(Word code)
++{
++  if (ChkArgCnt(2, 2))
++  {
++    Boolean ok;
++    unsigned int	dest;
++    unsigned int	curpch, curpc;
++    unsigned int	destl,desth;
++    
++    unsigned int	eeval;
++
++    eeval = EvalStrIntExpression(&ArgStr[1], UInt4, &ok);
++    code |= (eeval & 7);
++
++    dest = EvalStrIntExpression(&ArgStr[2], UInt16, &ok);
++    get_logical_prog_counter(&curpc,2); /* get PC at this point	   */
++    destl = dest & 0xff;
++    desth = dest & 0x0f00;
++    curpch = curpc & 0x0f00;
++
++    if ((curpch == desth)) {
++      put_code(code);
++      put_code(destl);
++    } else
++    	WrStrErrorPos(ErrNum_JmpDistTooBig, &ArgStr[ArgCnt]);
++  } else
++    	WrError(ErrNum_WrongArgCnt);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     decode_imm12(Word code)
++ * \brief  handle instructions with 12 bit immediate argument
++ * \param  code machine code
++ * ------------------------------------------------------------------------ */
++
++static void decode_imm12(Word code)
++{
++  if (ChkArgCnt(1, 1))
++  {
++    Boolean ok;
++    int	eeval;
++
++    eeval = EvalStrIntExpression(&ArgStr[1], UInt12, &ok);
++    code |= (eeval >> 8) & 0x0f;
++    if (ok) {
++      put_code(code);
++      BAsmCode[CodeLen++] = Lo(eeval);
++    } else
++    	WrError(ErrNum_NoPosArg);
++  } else
++    	WrError(ErrNum_WrongArgCnt);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     decode_imm4(Word code)
++ * \brief  handle instructions with 4 bit immediate argument
++ * \param  code machine code
++ * ------------------------------------------------------------------------ */
++
++static void decode_imm4(Word code)
++{
++  if (ChkArgCnt(1, 1))
++  {
++    Boolean ok;
++
++    code |= (EvalStrIntExpression(&ArgStr[1], Int4, &ok) & 15);
++    if (ok) {
++      put_code(code);
++    } else
++    	WrError(ErrNum_NoPosArg);
++  } else
++    	WrError(ErrNum_WrongArgCnt);
++}
++
++/*--------------------------------------------------------------------------*/
++/* Code Table Handling */
++/*--------------------------------------------------------------------------*/
++
++/*!------------------------------------------------------------------------
++ * \fn     init_fields(void)
++ * \brief  set up instruction hash table
++ * ------------------------------------------------------------------------ */
++
++static void add_fixed(const char *p_name, Word code)
++{
++  AddInstTable(InstTable, p_name, code, decode_fixed);
++}
++
++static void add_imm3(const char *p_name, Word code)
++{
++  AddInstTable(InstTable, p_name, code, decode_imm3);
++}
++
++static void add_imm3to6(const char *p_name, Word code)
++{
++  AddInstTable(InstTable, p_name, code, decode_imm3to6);
++}
++
++static void add_imm3no0(const char *p_name, Word code)
++{
++  AddInstTable(InstTable, p_name, code, decode_imm3no0);
++}
++
++static void add_imm12(const char *p_name, Word code)
++{
++  AddInstTable(InstTable, p_name, code, decode_imm12);
++}
++
++static void add_imm8(const char *p_name, Word code)
++{
++  AddInstTable(InstTable, p_name, code, decode_imm8);
++}
++
++static void add_immd8(const char *p_name, Word code)
++{
++  AddInstTable(InstTable, p_name, code, decode_immd8);
++}
++
++static void add_imm4(const char *p_name, Word code)
++{
++  AddInstTable(InstTable, p_name, code, decode_imm4);
++}
++
++static void init_fields(void)
++{
++  InstTable = CreateInstTable(203);
++
++  add_fixed("NOP", 0x00);
++  add_fixed("STP", 0x08);
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_fixed("STOP", 0x08);
++#endif
++
++  add_fixed("CFR", 0x10);	/* Clear control FF (NEC) */
++  add_fixed("CFS", 0x18);	/* Set control FF (NEC) */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_fixed("CCT", 0x10);	/* Clear control FF (MATSUMOTO) */
++  add_fixed("SCT", 0x1F);	/* Set control FF (MATSUMOTO) */
++#endif
++
++  add_imm3 ("LDR", 0x30);	/* Load Index from Register set (NEC) */
++  add_imm3to6 ("LDU", 0x38);	/* Load Index and add from Register set (NEC) */
++  add_imm3 ("SDR", 0x20);	/* Store Index from Register set (NEC) */
++  add_imm3to6 ("SDU", 0x28);	/* Store Index and add from Register set (NEC) */
++  add_fixed("SDS", 0x2f);	/* Transfer PC to Index register */
++  add_fixed("LDS", 0x3f);	/* Return from Subroutine */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_imm3 ("LXR", 0x30);	/* Load Index from Register set */
++  add_imm3to6 ("LXN", 0x38);	/* Load Index and add from Register set */
++  add_imm3 ("SXR", 0x20);	/* Store Index from Register set */
++  add_imm3to6 ("SXN", 0x28);	/* Store Index and add from Register set */
++  add_fixed("SRH", 0x2f);	/* Transfer PC to Index register */
++  add_fixed("RTS", 0x3f);	/* Return from Subroutine */
++#endif
++
++  add_imm12("LDI", 0x40);	/* LXI (with 3-4bit immediate */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_imm12("LXI", 0x40);	/* LXI (with 3-4bit immediate */
++#endif
++
++  add_immd8("JCN", 0x50);	/* Branch conditional (NEC) */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_imm8 ("BRA", 0x58);	/* Branch always (MATSUMOTO) */
++  add_imm8 ("BRN", 0x50);	/* Branch never (-) */
++  add_imm8 ("BDS", 0x51);	/* Branch if condition set (MATSUMOTO) */
++  add_imm8 ("BDC", 0x59);	/* Branch if condition clear (MATSUMOTO) */
++  add_imm8 ("BCS", 0x52);	/* Branch if carry set (MATSUMOTO) */
++  add_imm8 ("BCC", 0x5a);	/* Branch if carry clear (MATSUMOTO) */
++  add_imm8 ("BDCS", 0x53);	/* Branch if carry or condition set (-) */
++  add_imm8 ("BDCC", 0x5b);	/* Branch if carry or condition lear (-) */
++  add_imm8 ("BZS", 0x54);	/* Branch if carry set (MATSUMOTO) */
++  add_imm8 ("BZC", 0x5c);	/* Branch if carry clear (MATSUMOTO) */
++  add_imm8 ("BCZS", 0x56);	/* Branch if carry or zero set (-) */
++  add_imm8 ("BCZC", 0x5e);	/* Branch if carry or zero clear (-) */
++#endif
++
++  add_imm3 ("LAR", 0x60);	/* Load register to accumlator */
++  add_fixed("LAD", 0x68);	/* Load indexed direct to accumlator */
++  add_imm3no0 ("LAM", 0x68);	/* Load indexed modified to accumlator */
++
++  add_imm4 ("LAI", 0x70);	/* Load immediate to accumlator */
++
++  add_imm3 ("SAR", 0x80);	/* Store accumlator to register */
++  add_fixed("SAD", 0x88);	/* Store accumlator to indexed direct */
++  add_imm3no0 ("SAM", 0x88);	/* Store accumlator to indexed modified */
++
++  add_fixed("ANL", 0x9a);	/* and logical pointed index (NEC)*/
++  add_fixed("ORL", 0x99);	/* or logical pointed index */
++  add_fixed("EXL", 0x9c);	/* xor logical pointed index (NEC) */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_fixed("AND", 0x9a);	/* and logical pointed index (MATSUMOTO) */
++  add_fixed("EOR", 0x9c);	/* xor logical pointed index (MATSUMOTO) */
++#endif
++
++  add_imm3 ("ADR", 0xa0);	/* add register with carry to accumlator */
++  add_fixed("ADD", 0xa8);	/* add indexed direct to accumlator */
++  add_imm3no0 ("ADM", 0xa8);	/* add indexed modified to accumlator */
++  
++  add_imm3 ("SBR", 0xb0);	/* subtract register with carry to accumlator */
++  add_fixed("SBD", 0xb8);	/* subtract indexed direct to accumlator */
++  add_imm3no0 ("SBM", 0xb8);	/* subtract indexed modified to accumlator */
++
++  add_imm3 ("ISU", 0xc0);	/* increment, skip if zero */
++  add_imm3 ("ISD", 0xc0);	/* increment, skip if zero */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_imm3 ("ISZ", 0xc0);	/* increment, skip if zero */
++  add_imm3 ("DSZ", 0xc0);	/* decrement, skip if zero */
++#endif
++
++  add_imm4 ("LIN", 0xd0);	/* Load accumlator & TM from table (NEC) */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_imm4 ("LAT", 0xd0);	/* Load accumlator & TM from table (MATSUMOTO) */
++#endif
++  
++  add_fixed("TAS", 0xe1);	/* Transfer AC to SC */
++  add_fixed("TSA", 0xe2);	/* POP Value of SC to AC */
++  add_fixed("XSA", 0xe3);	/* Exchange SC to AC */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_fixed("JPX", 0xe1);	/* JUMP to index */
++  add_fixed("TPX", 0xe2);	/* Transfer PC to Index register */
++  add_fixed("JSR", 0xe3);	/* JUMP SUBROUTINE to index */
++#endif
++
++  add_fixed("IAC", 0xe4);	/* increment AC */
++  add_fixed("DAC", 0xe5);	/* Decrement AC */
++#ifdef USE_MATSUMOTO_MNEMONICS
++  add_fixed("INX", 0xe4);	/* increment AC */
++  add_fixed("DEX", 0xe5);	/* Decrement AC */
++  add_fixed("INA", 0xfa);	/* increment Acc */
++  add_fixed("DEA", 0xfb);	/* decrement Acc */
++  add_fixed("SWH", 0x0f);	/* software halt */
++  add_fixed("STM", 0x0f);	/* increment Acc */
++#endif
++
++  add_fixed("TAL", 0xe8);	/* move ACC to ACL */
++  add_fixed("TAM", 0xe9);	/* move ACC to ACM */
++  add_fixed("TAH", 0xea);	/* move ACC to ACH */
++  add_fixed("TAT", 0xeb);	/* move ACC to TM */
++  add_fixed("TLA", 0xec);	/* move ACL to ACC */
++  add_fixed("TMA", 0xed);	/* move ACM to ACC */
++  add_fixed("THA", 0xee);	/* move ACH to ACC */
++  add_fixed("TTA", 0xef);	/* move TM to ACC */
++
++  add_fixed("CLB", 0xf0);	/* clear acc & of */
++  add_fixed("CLC", 0xf1);	/* clear of */
++  add_fixed("CLA", 0xf2);	/* clear acc */
++  add_fixed("CMC", 0xf4);	/* complement carry */
++  add_fixed("CMA", 0xf5);	/* complement Acc */
++  add_fixed("RAL", 0xf6);	/* rotate left Acc */
++  add_fixed("RAR", 0xf7);	/* rotate right Acc */
++  add_fixed("INC", 0xfa);	/* increment Acc */
++  add_fixed("DEC", 0xfb);	/* Decrement Acc */
++  add_fixed("DAA", 0xfc);	/* Decimal adjust addition */
++  add_fixed("DAS", 0xfd);	/* Decimal adjust subtraction */
++
++  AddIntelPseudo(InstTable, eIntPseudoFlag_BigEndian);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     deinit_fields(void)
++ * \brief  dissolve instruction hash table
++ * ------------------------------------------------------------------------ */
++
++static void deinit_fields(void)
++{
++  DestroyInstTable(InstTable);
++}
++
++/*--------------------------------------------------------------------------*/
++/* Callbacks */
++
++/*!------------------------------------------------------------------------
++ * \fn     make_code_uc4(void)
++ * \brief  transform machine instruction to binary code
++ * ------------------------------------------------------------------------ */
++
++static void make_code_uc4(void)
++{
++  /* Empty Instruction */
++
++  if (!*OpPart.str.p_str)
++    return;
++
++  /* via table */
++
++  if (!LookupInstTable(InstTable, OpPart.str.p_str))
++    WrStrErrorPos(ErrNum_UnknownInstruction, &OpPart);
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     is_def_uc4(void)
++ * \brief  check whether instruction consumes label field
++ * \return True if yes
++ * ------------------------------------------------------------------------ */
++
++static Boolean is_def_uc4(void)
++{
++  return False;
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     switch_from_uc4(void)
++ * \brief  cleanups when switching away from uCOM-4 target
++ * ------------------------------------------------------------------------ */
++
++static void switch_from_uc4(void)
++{
++  deinit_fields();
++}
++
++/*!------------------------------------------------------------------------
++ * \fn     switch_to_uc4(void *p_user)
++ * \brief  set up for uCOM-4 target
++ * \param  points to selected properties
++ * ------------------------------------------------------------------------ */
++
++static void switch_to_uc4(void *p_user)
++{
++  const TFamilyDescr *p_descr;
++
++  p_curr_cpu_props = (const cpu_props_t*)p_user;
++
++  TurnWords = False;
++  SetIntConstMode(eIntConstModeIntel);
++
++  p_descr = FindFamilyByName("uCOM-4");
++  PCSymbol = "$";
++  HeaderID = p_descr->Id;
++  NOPCode = 0x00;
++  DivideChars = ",";
++  HasAttrs = False;
++
++  ValidSegs = (1 << SegCode) | (1 << SegData);
++  Grans[SegCode] = 1; ListGrans[SegCode] = 1; SegInits[SegCode] = 0;
++  SegLimits[SegCode] = p_curr_cpu_props->rom_end;
++  Grans[SegData] = 1; ListGrans[SegData] = 1; SegInits[SegData] = 0;
++  SegLimits[SegData] = p_curr_cpu_props->ram_end;
++
++  MakeCode = make_code_uc4; IsDef = is_def_uc4;
++  SwitchFrom = switch_from_uc4; init_fields();
++}
++
++/*--------------------------------------------------------------------------*/
++/* Initialisierung */
++
++static const cpu_props_t cpu_props[] =
++{
++  { "uPD751", 1999, 95, e_ucom_4 },
++  { "uPD751M", 1999, 95, e_ucom_4m },	/* Matsumoto MNEMONICS */
++  { "",          0,  0, e_ucom_4 }
++};
++
++void codeuc4_init(void)
++{
++  const cpu_props_t *p_run;
++
++  for (p_run = cpu_props; p_run->name[0]; p_run++) {
++    (void)AddCPUUser(p_run->name, switch_to_uc4, (void*)p_run, NULL);
++  };
++
++    AddCopyright("NEC uPD751 Generator (C) 2026 efialtes_htn");
++}
+diff -aruN asl-current-1.42p298/codeuc4.h asl-current-1.42p298k1/codeuc4.h
+--- asl-current-1.42p298/codeuc4.h	1970-01-01 09:00:00.000000000 +0900
++++ asl-current-1.42p298k1/codeuc4.h	2026-01-02 19:28:29.000000000 +0900
+@@ -0,0 +1,16 @@
++#ifndef _CODEUC4_H
++#define _CODEUC4_H
++/* codeuc43.h */
++/*****************************************************************************/
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only                     */
++/*                                                                           */
++/* AS                                                                        */
++/*                                                                           */
++/* Code Generator NEC uCOM-4                                                 */
++/*                                                                           */
++/*****************************************************************************/
++
++#define USE_MATSUMOTO_MNEMONICS	1
++extern void codeuc4_init(void);
++
++#endif /* _CODEUC4_H */
+diff -aruN asl-current-1.42p298/headids.c asl-current-1.42p298k1/headids.c
+--- asl-current-1.42p298/headids.c	2025-12-08 01:51:20.000000000 +0900
++++ asl-current-1.42p298k1/headids.c	2026-04-10 23:36:42.475748769 +0900
+@@ -152,6 +152,7 @@
+   { "77230"        , 0x007f, eHexFormatIntel   , get_granularity_32      },
+   { "V60"          , 0x000d, eHexFormatIntel32 , get_granularity_default },
+   { "uCOM-43"      , 0x0028, eHexFormatIntel   , get_granularity_default },
++  { "uCOM-4"       , 0x4001, eHexFormatIntel   , get_granularity_default },
+   { "SYM53C8xx"    , 0x0025, eHexFormatIntel   , get_granularity_default },
+   { "F2MC8"        , 0x0015, eHexFormatIntel   , get_granularity_default },
+   { "F2MC16"       , 0x0016, eHexFormatIntel   , get_granularity_default },
+diff -aruN asl-current-1.42p298/makedefs.src asl-current-1.42p298k1/makedefs.src
+--- asl-current-1.42p298/makedefs.src	2025-12-08 01:51:19.000000000 +0900
++++ asl-current-1.42p298k1/makedefs.src	2026-02-08 13:00:29.000000000 +0900
+@@ -102,6 +102,7 @@
+  $(TARG_OBJDIR)code77230$(TARG_OBJEXTENSION) \
+  $(TARG_OBJDIR)codev60$(TARG_OBJEXTENSION) \
+  $(TARG_OBJDIR)codeuc43$(TARG_OBJEXTENSION) \
++ $(TARG_OBJDIR)codeuc4$(TARG_OBJEXTENSION) \
+  $(TARG_OBJDIR)codescmp$(TARG_OBJEXTENSION) \
+  $(TARG_OBJDIR)codeimp16$(TARG_OBJEXTENSION) \
+  $(TARG_OBJDIR)code807x$(TARG_OBJEXTENSION) \
+@@ -872,6 +873,11 @@
+ $(TARG_OBJDIR)codeuc43$(DEPEXTENSION): $(MKDEPENDTARGET)
+ 	$(CURRDIR)$(MKDEPENDTARGET) $(MKDEPEND_FLAGS) -d $@ $(TARG_OBJDIR)codeuc43$(TARG_OBJEXTENSION)
+ 
++$(TARG_OBJDIR)codeuc4$(TARG_OBJEXTENSION) : codeuc4.c
++	$(TARG_CC) $(ALLFLAGS) $(TARG_OOBJ)$@ -c codeuc4.c
++$(TARG_OBJDIR)codeuc4$(DEPEXTENSION): $(MKDEPENDTARGET)
++	$(CURRDIR)$(MKDEPENDTARGET) $(MKDEPEND_FLAGS) -d $@ $(TARG_OBJDIR)codeuc4$(TARG_OBJEXTENSION)
++
+ $(TARG_OBJDIR)codescmp$(TARG_OBJEXTENSION) : codescmp.c
+ 	$(TARG_CC) $(ALLFLAGS) $(TARG_OOBJ)$@ -c codescmp.c
+ $(TARG_OBJDIR)codescmp$(DEPEXTENSION): $(MKDEPENDTARGET)
+diff -aruN asl-current-1.42p298/tests/t_ucom4/t_ucom4.asm asl-current-1.42p298k1/tests/t_ucom4/t_ucom4.asm
+--- asl-current-1.42p298/tests/t_ucom4/t_ucom4.asm	1970-01-01 09:00:00.000000000 +0900
++++ asl-current-1.42p298k1/tests/t_ucom4/t_ucom4.asm	2026-04-10 23:22:28.366821259 +0900
+@@ -0,0 +1,160 @@
++	cpu	UPD751
++	page	0
++
++	; CZP target addresses:
++
++vect0	label	0
++vect1	label	4
++vect2	label	8
++vect3	label	12
++vect4	label	16
++
++; Matsumoto mnemonics
++	orl			; 99
++	and			; 9q
++	eor			; 9c
++	cla			; f2
++	cma			; f5
++	ral			; f6
++	rar			; f7
++	ina			; fa
++	dea			; fb
++	daa			; fc
++	das			; fd
++	tat			; eb
++	tta			; ef
++	clc			; f1
++	cmc			; fe
++	clb			; f0
++
++	add			; a8
++	sbd			; b8
++	lad			; 68
++	sad			; 88
++
++	jpx			; e1
++	jsr			; e3
++	srh			; 2f
++	rts			; 3f
++
++	inx			; e4
++	dex			; e5
++	tpx			; e2
++	tha			; ee
++	tma			; ed
++	tla			; ec
++	tah			; ea
++	tam			; e9
++	tal			; e8
++	nop			; 00
++	swh			; 0f
++	sct			; 1f
++	cct			; 10
++
++	lxi	0ff2h
++	lxr	2
++	lxn	0
++
++	lai	0FH
++	lai	3
++	lar	0
++	lar	7
++	lam	3
++;
++	adr	0
++	adr	7
++	adm	4
++	sbm	2
++	sbr	7
++	sbr	0
++
++	sar	0
++	sar	7
++
++	sam	3
++	isz	2
++	dsz	4
++	lat	0DH
++	lat	4
++	lat	0ah
++
++	expect	410
++	lxn	7
++	endexpect
++	expect	410
++	lam	0
++	endexpect
++	expect	410
++	adm	0
++	endexpect
++	expect	410
++	sbm	0
++	endexpect
++	expect	410
++	sam	0
++	endexpect
++LABL0:	nop			; 00
++
++; NEC mnemonics
++	stp			; 08
++	cct			; 10
++	sct			; 18
++	sdr	2		; 22
++	sdr	7		; 27
++	sdu	0		; 28
++	sdu	5		; 2d
++	sds			; 2f
++	ldr	1		; 31
++	ldr	7		; 37
++	ldu	0		; 38
++	ldu	4		; 3c
++	lds			; 3f
++	ldi	0d23h		; 4d 23
++	lar	2		; 62
++	lar	7		; 67
++	lad			; 68
++	lam	1		; 69
++	lam	7		; 6f
++	lai	0		; 70
++	lai	0dh		; 7d
++	orl			; 99
++	anl			; 9a
++	exl			; 9c
++	isu	2		; c2
++	isd	6		; ce
++	lin	8		; d8
++	tas			; e1
++	tsa			; e2
++	xsa			; e3
++	iac			; e4
++	dac			; e5
++	inc			; fa
++	dec			; fb
++
++	org	100H
++LABL1:	lxn	0
++	bra	LABL1
++
++	expect	1370
++	bds	LABL0
++	endexpect
++	expect	1370
++	jcn	3,LABL0
++	endexpect
++	expect	1370
++	jcn	0dh,LABL0
++	endexpect
++	bra	LABL2
++
++	org	200H
++LABL2:	nop			; 00
++
++
++;-----------------------------------------------------
++; standard Intel/MASM-style pseudo instructions
++
++	include "../t_dx/t_dn.inc"
++	include "../t_dx/t_db.inc"
++	include "../t_dx/t_dw.inc"
++	include "../t_dx/t_dd.inc"
++	include "../t_dx/t_dq.inc"
+diff -aruN asl-current-1.42p298/tests/t_ucom4/t_ucom4.doc asl-current-1.42p298k1/tests/t_ucom4/t_ucom4.doc
+--- asl-current-1.42p298/tests/t_ucom4/t_ucom4.doc	1970-01-01 09:00:00.000000000 +0900
++++ asl-current-1.42p298k1/tests/t_ucom4/t_ucom4.doc	2026-04-05 23:19:00.000000000 +0900
+@@ -0,0 +1,5 @@
+++------------------------- Test Application UC43 ----------------------------+
++|                                                                            |
++|    This is a (synthetic) test of the uCOM-4 instruction set.              |
++|                                                                            |
+++----------------------------------------------------------------------------+
+diff -aruN asl-current-1.42p298/version.c asl-current-1.42p298k1/version.c
+--- asl-current-1.42p298/version.c	2025-04-26 20:14:00.000000000 +0900
++++ asl-current-1.42p298k1/version.c	2025-12-31 14:23:53.000000000 +0900
+@@ -11,7 +11,7 @@
+ #include "version.h"
+ 
+ const char *Version = STR(AS_VERSION_MAJOR) "." STR(AS_VERSION_MINOR) " Beta [Bld " STR(AS_VERSION_BUILD) "]";
+-const char *DebVersion = STR(AS_VERSION_MAJOR) "." STR(AS_VERSION_MINOR) "bld" STR(AS_VERSION_BUILD) "-1";
++const char *DebVersion = STR(AS_VERSION_MAJOR) "." STR(AS_VERSION_MINOR) "bld" STR(AS_VERSION_BUILD) "-1-k1";
+ LongInt VerNo = (AS_VERSION_MAJOR * 4096)
+               | ((AS_VERSION_MINOR / 10) * 256)
+               | ((AS_VERSION_MINOR % 10) * 16)
