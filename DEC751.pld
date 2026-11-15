@@ -1,0 +1,58 @@
+Name		DEC751;
+Partno		KF011002;
+Date		26/02/14;
+Revision	01;
+Designer	efialtes_htn;
+Company		EFIALTES_HTN Design;
+Assembly	System 19-11 uPD751;
+Location	U07;
+Device		G16V8;
+
+/* *************************************************************** */
+/* System 19-11 BUS controller Glue logic			   */
+/*  								   */
+/* *************************************************************** */
+/* target device	GAL16V8 any speed rank is OK		   */
+/* *************************************************************** */
+/* *************************************************************** */
+/** inputs	**/
+Pin 1	=	!BUSE;	
+Pin 2	=	AVAL;
+Pin 3   =	!LOW0;
+Pin 4   =	STL;
+Pin 5  =	INSF;
+Pin 6	=	!RD;
+Pin 7	=	A5;
+Pin 8	=	A4;
+Pin 9	=	A3;
+Pin 11	=	A2;
+
+/** outputs	**/
+Pin 12	=	!SER;
+Pin 13	=	!P48;
+Pin 14	=	!RDH; 
+Pin 15	=	!RDL; 
+Pin 16	=	!P40;
+Pin 17	=	!WE;	/* Memory WE	*/
+Pin 18	=	!ME; 	/* Memory CE	*/
+Pin 19	=	!MAP;
+
+/* logic equations	*/
+MAP		= ( LOW0 & !A5 &  A4             & !INSF & !STL & AVAL);
+ME		= (!LOW0 # INSF)                         & !STL & AVAL;
+MW		= (!LOW0                         & !INSF & !STL & BUSE);
+P40		= ( LOW0                         & !INSF & !STL & AVAL);
+P48		= ( LOW0 & !A5 & !A4 &  A3 & !A2 & !INSF & !STL & AVAL &  RD);
+RDH		= ( LOW0 & !A5 & !A4 & !A3 & !A2 & !INSF & !STL & AVAL & !RD);
+RDL		= ( LOW0                         & !INSF & !STL & AVAL & !RD);
+SER		= ( LOW0 &  A5                   & !INSF & !STL & BUSE);
+
+
+MAP.oe		= !STL;
+ME.oe		= !STL;
+MW.oe		= !STL;
+P40.oe	= 'b'1;
+P48.oe	= 'b'1;
+RDH.oe	= 'b'1;
+RDL.oe	= 'b'1;
+SER.oe	= 'b'1;
